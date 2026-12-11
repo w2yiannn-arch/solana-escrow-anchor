@@ -347,8 +347,8 @@ describe("solana-escrow-anchor", () => {
         .rpc();
       expect.fail("self-take should have failed");
     } catch (err) {
-      // A self-take duplicates mutable accounts (taker == maker,
-      // takerAtaB == makerAtaB), which Anchor's account validation
+      // A self-take duplicates a mutable account
+      // (takerAtaB == makerAtaB), which Anchor's account validation
       // rejects before the handler's own SelfTake check can run.
       expectAnchorError(err, "ConstraintDuplicateMutableAccount", 2040);
     }

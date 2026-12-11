@@ -309,8 +309,7 @@ fn rejects_invalid_offers_and_unauthorized_refund() {
     assert_error_code(fx.refund(4, &taker), 2006);
     // The maker cannot take their own offer. Create the maker's token B
     // ATA first so the account set is otherwise valid: a self-take then
-    // duplicates mutable accounts (`taker` == `maker`,
-    // `taker_ata_b` == `maker_ata_b`), which Anchor's account validation
+    // duplicates a mutable account (`taker_ata_b` == `maker_ata_b`), which Anchor's account validation
     // rejects (ConstraintDuplicateMutableAccount = 2040) before the
     // handler's own EscrowError::SelfTake check can run.
     let maker = fx.maker.insecure_clone();

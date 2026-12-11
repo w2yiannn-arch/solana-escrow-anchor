@@ -231,8 +231,8 @@ it needs a host where `io_uring` is available).
 - **The maker cannot take their own offer** (use `refund` instead), which
   keeps settlement accounting unambiguous. In practice Anchor's account
   validation rejects a self-take first, before the handler runs: when
-  the maker's token B ATA already exists, the self-take duplicates
-  mutable accounts (`taker` == `maker`, `taker_ata_b` == `maker_ata_b`)
+  the maker's token B ATA already exists, the self-take duplicates a
+  mutable account (`taker_ata_b` == `maker_ata_b`)
   and fails with the duplicate-mutable-account error (2040); when that
   ATA does not exist yet, `taker_ata_b` points at a non-existent
   account and validation fails earlier still with
