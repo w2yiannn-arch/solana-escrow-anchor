@@ -1,0 +1,40 @@
+[package]
+name = "solana-escrow-anchor"
+version = "0.1.0"
+description = "Two-party SPL token escrow program built with Anchor"
+edition = "2021"
+license = "MIT"
+authors = ["Andriansyah"]
+repository = "https://github.com/w2yiannn-arch/solana-escrow-anchor"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "solana_escrow_anchor"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+anchor-lang = { version = "1.0.2", features = ["init-if-needed"] }
+anchor-spl = "1.0.2"
+
+[dev-dependencies]
+litesvm = "0.10.0"
+solana-keypair = "3.0.1"
+solana-message = "3.0.1"
+solana-signer = "3.0.0"
+solana-system-interface = "2.0"
+solana-transaction = "3.0.2"
+spl-associated-token-account-interface = "2.0.0"
+spl-token-interface = "2.0.0"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

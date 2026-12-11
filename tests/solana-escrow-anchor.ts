@@ -1,0 +1,308 @@
+import * as anchor from "@anchor-lang/core";
+import { Program } from "@anchor-lang/core";
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+  createMint,
+  getAccount,
+  getAssociatedTokenAddressSync,
+  getOrCreateAssociatedTokenAccount,
+  mintTo,
+} from "@solana/spl-token";
+import { expect } from "chai";
+
+import { SolanaEscrowAnchor } from "../target/types/solana_escrow_anchor";
+
+const DECIMALS = 6;
+const DEPOSIT = 100_000_000; // 100 token A
+const RECEIVE = 50_000_000; // 50 token B
+
+describe("solana-escrow-anchor", () => {
+  anchor.setProvider(anchor.AnchorProvider.env());
+  const provider = anchor.getProvider() as anchor.AnchorProvider;
+  const connection = provider.connection;
+  const program = anchor.workspace
+    .solanaEscrowAnchor as Program<SolanaEscrowAnchor>;
+
+  const maker = anchor.web3.Keypair.generate();
+  const taker = anchor.web3.Keypair.generate();
+
+  let mintA: anchor.web3.PublicKey;
+  let mintB: anchor.web3.PublicKey;
+  let makerAtaA: anchor.web3.PublicKey;
+  let takerAtaB: anchor.web3.PublicKey;
+
+  async function airdrop(to: anchor.web3.PublicKey) {
+    const signature = await connection.requestAirdrop(
+      to,
+      2 * anchor.web3.LAMPORTS_PER_SOL
+    );
+    const blockhash = await connection.getLatestBlockhash();
+    await connection.confirmTransaction({ signature, ...blockhash });
+  }
+
+  function escrowPda(seed: number): anchor.web3.PublicKey {
+    const [pda] = anchor.web3.PublicKey.findProgramAddressSync(
+      [
+        Buffer.from("escrow"),
+        maker.publicKey.toBuffer(),
+        new anchor.BN(seed).toArrayLike(Buffer, "le", 8),
+      ],
+      program.programId
+    );
+    return pda;
+  }
+
+  function vaultAta(escrow: anchor.web3.PublicKey): anchor.web3.PublicKey {
+    return getAssociatedTokenAddressSync(mintA, escrow, true);
+  }
+
+  async function tokenBalance(account: anchor.web3.PublicKey): Promise<bigint> {
+    return (await getAccount(connection, account)).amount;
+  }
+
+  async function makeOffer(seed: number) {
+    const escrow = escrowPda(seed);
+    await program.methods
+      .make(new anchor.BN(seed), new anchor.BN(DEPOSIT), new anchor.BN(RECEIVE))
+      .accounts({
+        maker: maker.publicKey,
+        mintA,
+        mintB,
+        makerAtaA,
+        vault: vaultAta(escrow),
+        escrow,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: anchor.web3.SystemProgram.programId,
+      })
+      .signers([maker])
+      .rpc();
+    return escrow;
+  }
+
+  before(async () => {
+    await airdrop(maker.publicKey);
+    await airdrop(taker.publicKey);
+
+    mintA = await createMint(
+      connection,
+      maker,
+      maker.publicKey,
+      null,
+      DECIMALS
+    );
+    mintB = await createMint(
+      connection,
+      maker,
+      maker.publicKey,
+      null,
+      DECIMALS
+    );
+
+    makerAtaA = (
+      await getOrCreateAssociatedTokenAccount(
+        connection,
+        maker,
+        mintA,
+        maker.publicKey
+      )
+    ).address;
+    takerAtaB = (
+      await getOrCreateAssociatedTokenAccount(
+        connection,
+        taker,
+        mintB,
+        taker.publicKey
+      )
+    ).address;
+
+    await mintTo(connection, maker, mintA, makerAtaA, maker, 1_000_000_000);
+    await mintTo(connection, maker, mintB, takerAtaB, maker, 1_000_000_000);
+  });
+
+  it("make: deposits token A into the PDA vault and records the offer", async () => {
+    const makerBefore = await tokenBalance(makerAtaA);
+    const escrow = await makeOffer(1);
+
+    expect(await tokenBalance(vaultAta(escrow))).to.equal(BigInt(DEPOSIT));
+    expect(await tokenBalance(makerAtaA)).to.equal(
+      makerBefore - BigInt(DEPOSIT)
+    );
+
+    const state = await program.account.escrow.fetch(escrow);
+    expect(state.seed.toNumber()).to.equal(1);
+    expect(state.maker.equals(maker.publicKey)).to.equal(true);
+    expect(state.mintA.equals(mintA)).to.equal(true);
+    expect(state.mintB.equals(mintB)).to.equal(true);
+    expect(state.receive.toNumber()).to.equal(RECEIVE);
+  });
+
+  it("take: taker pays token B, receives token A, accounts close", async () => {
+    const escrow = escrowPda(1);
+    const vault = vaultAta(escrow);
+    const takerAtaA = getAssociatedTokenAddressSync(mintA, taker.publicKey);
+    const makerAtaB = getAssociatedTokenAddressSync(mintB, maker.publicKey);
+    const takerBBefore = await tokenBalance(takerAtaB);
+
+    await program.methods
+      .take()
+      .accounts({
+        taker: taker.publicKey,
+        maker: maker.publicKey,
+        mintA,
+        mintB,
+        takerAtaA,
+        takerAtaB,
+        makerAtaB,
+        vault,
+        escrow,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: anchor.web3.SystemProgram.programId,
+      })
+      .signers([taker])
+      .rpc();
+
+    expect(await tokenBalance(takerAtaA)).to.equal(BigInt(DEPOSIT));
+    expect(await tokenBalance(makerAtaB)).to.equal(BigInt(RECEIVE));
+    expect(await tokenBalance(takerAtaB)).to.equal(
+      takerBBefore - BigInt(RECEIVE)
+    );
+    // Vault and escrow are closed; rent returned to the maker.
+    expect(await connection.getAccountInfo(vault)).to.equal(null);
+    expect(await connection.getAccountInfo(escrow)).to.equal(null);
+  });
+
+  it("refund: maker cancels and reclaims the deposit", async () => {
+    const makerBefore = await tokenBalance(makerAtaA);
+    const escrow = await makeOffer(2);
+    const vault = vaultAta(escrow);
+    expect(await tokenBalance(makerAtaA)).to.equal(
+      makerBefore - BigInt(DEPOSIT)
+    );
+
+    await program.methods
+      .refund()
+      .accounts({
+        maker: maker.publicKey,
+        mintA,
+        makerAtaA,
+        vault,
+        escrow,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: anchor.web3.SystemProgram.programId,
+      })
+      .signers([maker])
+      .rpc();
+
+    expect(await tokenBalance(makerAtaA)).to.equal(makerBefore);
+    expect(await connection.getAccountInfo(vault)).to.equal(null);
+    expect(await connection.getAccountInfo(escrow)).to.equal(null);
+  });
+
+  it("rejects a zero deposit", async () => {
+    const escrow = escrowPda(3);
+    try {
+      await program.methods
+        .make(new anchor.BN(3), new anchor.BN(0), new anchor.BN(RECEIVE))
+        .accounts({
+          maker: maker.publicKey,
+          mintA,
+          mintB,
+          makerAtaA,
+          vault: vaultAta(escrow),
+          escrow,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: anchor.web3.SystemProgram.programId,
+        })
+        .signers([maker])
+        .rpc();
+      expect.fail("make with zero deposit should have failed");
+    } catch (err) {
+      expect(String(err)).to.contain("InvalidAmount");
+    }
+  });
+
+  it("rejects refund by anyone but the maker", async () => {
+    const escrow = await makeOffer(4);
+    try {
+      await program.methods
+        .refund()
+        .accounts({
+          maker: taker.publicKey,
+          mintA,
+          makerAtaA: getAssociatedTokenAddressSync(mintA, taker.publicKey),
+          vault: vaultAta(escrow),
+          escrow,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: anchor.web3.SystemProgram.programId,
+        })
+        .signers([taker])
+        .rpc();
+      expect.fail("refund by a non-maker should have failed");
+    } catch (err) {
+      expect(String(err)).to.not.contain("should have failed");
+    }
+    // Clean up the still-open offer.
+    await program.methods
+      .refund()
+      .accounts({
+        maker: maker.publicKey,
+        mintA,
+        makerAtaA,
+        vault: vaultAta(escrow),
+        escrow,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: anchor.web3.SystemProgram.programId,
+      })
+      .signers([maker])
+      .rpc();
+  });
+
+  it("rejects the maker taking their own offer", async () => {
+    const escrow = await makeOffer(5);
+    try {
+      await program.methods
+        .take()
+        .accounts({
+          taker: maker.publicKey,
+          maker: maker.publicKey,
+          mintA,
+          mintB,
+          takerAtaA: makerAtaA,
+          takerAtaB: getAssociatedTokenAddressSync(mintB, maker.publicKey),
+          makerAtaB: getAssociatedTokenAddressSync(mintB, maker.publicKey),
+          vault: vaultAta(escrow),
+          escrow,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: anchor.web3.SystemProgram.programId,
+        })
+        .signers([maker])
+        .rpc();
+      expect.fail("self-take should have failed");
+    } catch (err) {
+      expect(String(err)).to.contain("SelfTake");
+    }
+    // Clean up the still-open offer.
+    await program.methods
+      .refund()
+      .accounts({
+        maker: maker.publicKey,
+        mintA,
+        makerAtaA,
+        vault: vaultAta(escrow),
+        escrow,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: anchor.web3.SystemProgram.programId,
+      })
+      .signers([maker])
+      .rpc();
+  });
+});

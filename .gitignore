@@ -1,0 +1,21 @@
+# Rust / Anchor build output (includes the program keypair under
+# target/deploy/ — never commit keypairs)
+target/
+.anchor/
+test-ledger/
+
+# Node
+node_modules/
+
+# Secrets — wallets and environment files stay outside the repo
+*.keypair
+*-keypair.json
+id.json
+.env
+.env.*
+
+# Editor / OS
+.DS_Store
+**/*.rs.bk
+.yarn/
+.surfpool/
