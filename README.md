@@ -246,19 +246,26 @@ it needs a host where `io_uring` is available).
 - **A seed can be griefed before `make`.** The cheapest vector targets
   the escrow PDA itself: its address is derivable from `(maker, seed)`,
   and anyone can send lamports to it — even a single lamport — before
-  `make` runs. `make` initializes the escrow account with `init`, and
-  account creation fails on the pre-funded address, so `make` then
-  fails permanently for that `(maker, seed)` pair, for every mint, not
-  just one — and with an unhelpful `InvalidInstructionData` error that
-  does not name the cause. The same applies in the seed-reuse window
-  after an offer closes (see below): a lamport transfer to the
-  just-closed escrow PDA burns the seed for any future offer. A second
+  `make` runs. `make` initializes the escrow account with `init`;
+  Anchor's codegen handles a pre-funded account by topping up only the
+  rent shortfall via `create_account_allow_prefund` (SIMD-0312). On
+  runtimes where SIMD-0312 is not yet active, that instruction fails
+  downstream, so `make` fails for that `(maker, seed)` pair, for every
+  mint, not just one — and with an unhelpful `InvalidInstructionData`
+  error that does not name the cause; the seed stays burned until the
+  feature activates. Once SIMD-0312 is active on the cluster, the
+  pre-funded escrow initializes normally and the donation simply
+  offsets the maker's rent, so the seed is not permanently burned. The
+  same applies in the seed-reuse window after an offer closes (see
+  below): a lamport transfer to the just-closed escrow PDA blocks any
+  future offer on that seed until SIMD-0312 activates. A second
   vector targets the vault: the vault is the escrow PDA's ATA, and
   anyone can pre-create that ATA (paying its rent themselves). `make`
   initializes the vault with `init`, so a pre-created vault makes
   `make` fail for that `(maker, seed, mint_a)` combination — the seed
-  is burned for that mint. Either way nothing can be stolen and no
-  maker funds are at risk; the maker simply picks a different seed.
+  is burned for that mint. In either failing case nothing can be
+  stolen and no maker funds are at risk; the maker simply picks a
+  different seed.
   (Tokens sent to a pre-created vault would be stranded there, since
   only this program could move them and `make` can no longer create
   the offer.)
