@@ -21,7 +21,7 @@ declare_id!("EZoRtXvVSKRE9nTeBTatkVAABnZDJrUcPoTDTC4G3piM");
 /// the offer by paying token B to the maker and receiving the vaulted
 /// token A (`take`), or the maker can cancel and reclaim the deposit
 /// (`refund`). Settlement and cancellation both close the vault and the
-/// escrow account, returning all rent to the maker.
+/// escrow account, returning those two accounts' rent to the maker.
 #[program]
 pub mod solana_escrow_anchor {
     use super::*;

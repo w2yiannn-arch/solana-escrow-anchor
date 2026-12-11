@@ -61,6 +61,16 @@ describe("solana-escrow-anchor", () => {
     return (await getAccount(connection, account)).amount;
   }
 
+  // Assert a rejected call failed with a specific Anchor error code
+  // (custom program errors start at 6000; see EscrowError in error.rs),
+  // not just any error.
+  function expectAnchorError(err: unknown, code: string, number: number) {
+    expect(err).to.be.instanceOf(anchor.AnchorError);
+    const anchorError = err as anchor.AnchorError;
+    expect(anchorError.error.errorCode.code).to.equal(code);
+    expect(anchorError.error.errorCode.number).to.equal(number);
+  }
+
   async function makeOffer(seed: number) {
     const escrow = escrowPda(seed);
     await program.methods
@@ -144,6 +154,13 @@ describe("solana-escrow-anchor", () => {
     const takerAtaA = getAssociatedTokenAddressSync(mintA, taker.publicKey);
     const makerAtaB = getAssociatedTokenAddressSync(mintB, maker.publicKey);
     const takerBBefore = await tokenBalance(takerAtaB);
+    // The maker pays nothing in take (the taker pays the fee and any new
+    // ATA rent), so the maker's lamports must grow by exactly the
+    // vault + escrow rent.
+    const makerLamportsBefore = await connection.getBalance(maker.publicKey);
+    const rent =
+      (await connection.getBalance(vault)) +
+      (await connection.getBalance(escrow));
 
     await program.methods
       .take()
@@ -172,6 +189,9 @@ describe("solana-escrow-anchor", () => {
     // Vault and escrow are closed; rent returned to the maker.
     expect(await connection.getAccountInfo(vault)).to.equal(null);
     expect(await connection.getAccountInfo(escrow)).to.equal(null);
+    expect(await connection.getBalance(maker.publicKey)).to.equal(
+      makerLamportsBefore + rent
+    );
   });
 
   it("refund: maker cancels and reclaims the deposit", async () => {
@@ -202,11 +222,19 @@ describe("solana-escrow-anchor", () => {
     expect(await connection.getAccountInfo(escrow)).to.equal(null);
   });
 
-  it("rejects a zero deposit", async () => {
-    const escrow = escrowPda(3);
+  async function expectMakeRejected(
+    seed: number,
+    deposit: number,
+    receive: number
+  ) {
+    const escrow = escrowPda(seed);
     try {
       await program.methods
-        .make(new anchor.BN(3), new anchor.BN(0), new anchor.BN(RECEIVE))
+        .make(
+          new anchor.BN(seed),
+          new anchor.BN(deposit),
+          new anchor.BN(receive)
+        )
         .accounts({
           maker: maker.publicKey,
           mintA,
@@ -220,10 +248,18 @@ describe("solana-escrow-anchor", () => {
         })
         .signers([maker])
         .rpc();
-      expect.fail("make with zero deposit should have failed");
+      expect.fail("make with a zero amount should have failed");
     } catch (err) {
-      expect(String(err)).to.contain("InvalidAmount");
+      expectAnchorError(err, "InvalidAmount", 6000);
     }
+  }
+
+  it("rejects a zero deposit", async () => {
+    await expectMakeRejected(3, 0, RECEIVE);
+  });
+
+  it("rejects a zero receive amount", async () => {
+    await expectMakeRejected(6, DEPOSIT, 0);
   });
 
   it("rejects refund by anyone but the maker", async () => {
@@ -245,7 +281,9 @@ describe("solana-escrow-anchor", () => {
         .rpc();
       expect.fail("refund by a non-maker should have failed");
     } catch (err) {
-      expect(String(err)).to.not.contain("should have failed");
+      // The escrow PDA seeds embed the maker's key, so a non-maker
+      // signer fails the seeds constraint first.
+      expectAnchorError(err, "ConstraintSeeds", 2006);
     }
     // Clean up the still-open offer.
     await program.methods
@@ -266,6 +304,17 @@ describe("solana-escrow-anchor", () => {
 
   it("rejects the maker taking their own offer", async () => {
     const escrow = await makeOffer(5);
+    // The maker's token B ATA doubles as takerAtaB here; create it in
+    // this test so the account set is otherwise valid and the test does
+    // not depend on the take test having run first.
+    const makerAtaB = (
+      await getOrCreateAssociatedTokenAccount(
+        connection,
+        maker,
+        mintB,
+        maker.publicKey
+      )
+    ).address;
     try {
       await program.methods
         .take()
@@ -275,8 +324,8 @@ describe("solana-escrow-anchor", () => {
           mintA,
           mintB,
           takerAtaA: makerAtaA,
-          takerAtaB: getAssociatedTokenAddressSync(mintB, maker.publicKey),
-          makerAtaB: getAssociatedTokenAddressSync(mintB, maker.publicKey),
+          takerAtaB: makerAtaB,
+          makerAtaB,
           vault: vaultAta(escrow),
           escrow,
           associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -287,7 +336,10 @@ describe("solana-escrow-anchor", () => {
         .rpc();
       expect.fail("self-take should have failed");
     } catch (err) {
-      expect(String(err)).to.contain("SelfTake");
+      // A self-take duplicates mutable accounts (taker == maker,
+      // takerAtaB == makerAtaB), which Anchor's account validation
+      // rejects before the handler's own SelfTake check can run.
+      expectAnchorError(err, "ConstraintDuplicateMutableAccount", 2040);
     }
     // Clean up the still-open offer.
     await program.methods

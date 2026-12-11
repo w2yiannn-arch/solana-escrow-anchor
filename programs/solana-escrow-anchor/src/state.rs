@@ -49,6 +49,15 @@ mod tests {
         Pubkey::new_from_array([byte; 32])
     }
 
+    /// Anchor error code of a rejected validation (custom errors start
+    /// at 6000; see `EscrowError`).
+    fn error_code(result: Result<()>) -> u32 {
+        match result.unwrap_err() {
+            anchor_lang::error::Error::AnchorError(err) => err.error_code_number,
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
     #[test]
     fn valid_offer_is_accepted() {
         assert!(validate_offer(100, 50, &key(1), &key(2)).is_ok());
@@ -56,17 +65,17 @@ mod tests {
 
     #[test]
     fn zero_deposit_is_rejected() {
-        assert!(validate_offer(0, 50, &key(1), &key(2)).is_err());
+        assert_eq!(error_code(validate_offer(0, 50, &key(1), &key(2))), 6000);
     }
 
     #[test]
     fn zero_receive_is_rejected() {
-        assert!(validate_offer(100, 0, &key(1), &key(2)).is_err());
+        assert_eq!(error_code(validate_offer(100, 0, &key(1), &key(2))), 6000);
     }
 
     #[test]
     fn same_mint_is_rejected() {
-        assert!(validate_offer(100, 50, &key(1), &key(1)).is_err());
+        assert_eq!(error_code(validate_offer(100, 50, &key(1), &key(1))), 6001);
     }
 
     #[test]
@@ -77,7 +86,7 @@ mod tests {
 
     #[test]
     fn insufficient_balance_is_rejected_without_wrapping() {
-        assert!(ensure_sufficient(99, 100).is_err());
-        assert!(ensure_sufficient(0, u64::MAX).is_err());
+        assert_eq!(error_code(ensure_sufficient(99, 100)), 6002);
+        assert_eq!(error_code(ensure_sufficient(0, u64::MAX)), 6002);
     }
 }

@@ -55,6 +55,20 @@ fn token_amount(svm: &LiteSVM, account: &Pubkey) -> u64 {
     u64::from_le_bytes(data[64..72].try_into().unwrap())
 }
 
+fn lamports(svm: &LiteSVM, account: &Pubkey) -> u64 {
+    svm.get_account(account).expect("account").lamports
+}
+
+/// Assert a transaction failed with a specific Anchor error code
+/// (custom program errors start at 6000; see `EscrowError`).
+fn assert_error_code(result: Result<(), String>, code: u32) {
+    let err = result.expect_err("transaction should have failed");
+    assert!(
+        err.contains(&format!("Custom({code})")),
+        "expected error Custom({code}), got: {err}"
+    );
+}
+
 impl Fixture {
     fn new() -> Self {
         let mut svm = LiteSVM::new();
@@ -223,6 +237,12 @@ fn make_then_take_settles_and_closes() {
     );
     assert!(fx.svm.get_account(&fx.escrow(1)).is_some());
 
+    // The maker pays nothing in `take` (the taker pays the fee and any
+    // new ATA rent), so the maker's lamport balance must grow by exactly
+    // the vault + escrow rent.
+    let maker_lamports_before = lamports(&fx.svm, &fx.maker.pubkey());
+    let rent = lamports(&fx.svm, &fx.vault(1)) + lamports(&fx.svm, &fx.escrow(1));
+
     let taker = fx.taker.insecure_clone();
     fx.take(1, &taker).unwrap();
 
@@ -237,6 +257,10 @@ fn make_then_take_settles_and_closes() {
     // Vault and escrow are closed; rent returned to the maker.
     assert!(fx.svm.get_account(&fx.vault(1)).is_none());
     assert!(fx.svm.get_account(&fx.escrow(1)).is_none());
+    assert_eq!(
+        lamports(&fx.svm, &fx.maker.pubkey()),
+        maker_lamports_before + rent
+    );
 }
 
 #[test]
@@ -248,31 +272,48 @@ fn make_then_refund_returns_deposit() {
         MINT_AMOUNT - DEPOSIT
     );
 
+    let maker_lamports_before = lamports(&fx.svm, &fx.maker.pubkey());
+    let rent = lamports(&fx.svm, &fx.vault(2)) + lamports(&fx.svm, &fx.escrow(2));
+
     let maker = fx.maker.insecure_clone();
     fx.refund(2, &maker).unwrap();
 
     assert_eq!(token_amount(&fx.svm, &fx.maker_ata_a), MINT_AMOUNT);
     assert!(fx.svm.get_account(&fx.vault(2)).is_none());
     assert!(fx.svm.get_account(&fx.escrow(2)).is_none());
+    // Rent returned to the maker, minus the 5,000-lamport transaction fee
+    // (the maker's ATA already exists, so no new ATA rent is due).
+    assert_eq!(
+        lamports(&fx.svm, &fx.maker.pubkey()),
+        maker_lamports_before + rent - 5_000
+    );
 }
 
 #[test]
 fn rejects_invalid_offers_and_unauthorized_refund() {
     let mut fx = Fixture::new();
 
-    // Zero deposit is rejected.
-    assert!(fx.make(3, 0, RECEIVE).is_err());
-    // Zero receive amount is rejected.
-    assert!(fx.make(3, DEPOSIT, 0).is_err());
+    // Zero deposit is rejected (EscrowError::InvalidAmount = 6000).
+    assert_error_code(fx.make(3, 0, RECEIVE), 6000);
+    // Zero receive amount is rejected (EscrowError::InvalidAmount = 6000).
+    assert_error_code(fx.make(3, DEPOSIT, 0), 6000);
 
     fx.make(4, DEPOSIT, RECEIVE).unwrap();
 
-    // Only the maker can refund.
+    // Only the maker can refund. The escrow PDA seeds embed the maker's
+    // key, so a non-maker signer fails the seeds constraint first
+    // (Anchor ConstraintSeeds = 2006).
     let taker = fx.taker.insecure_clone();
-    assert!(fx.refund(4, &taker).is_err());
-    // The maker cannot take their own offer.
+    assert_error_code(fx.refund(4, &taker), 2006);
+    // The maker cannot take their own offer. Create the maker's token B
+    // ATA first so the account set is otherwise valid: a self-take then
+    // duplicates mutable accounts (`taker` == `maker`,
+    // `taker_ata_b` == `maker_ata_b`), which Anchor's account validation
+    // rejects (ConstraintDuplicateMutableAccount = 2040) before the
+    // handler's own EscrowError::SelfTake check can run.
     let maker = fx.maker.insecure_clone();
-    assert!(fx.take(4, &maker).is_err());
+    create_ata(&mut fx.svm, &maker, &maker.pubkey(), &fx.mint_b);
+    assert_error_code(fx.take(4, &maker), 2040);
 
     // The offer is untouched and can still be refunded by the maker.
     assert_eq!(token_amount(&fx.svm, &fx.vault(4)), DEPOSIT);
