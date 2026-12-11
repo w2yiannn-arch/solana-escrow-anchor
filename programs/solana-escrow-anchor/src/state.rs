@@ -25,7 +25,7 @@ pub struct Escrow {
     pub bump: u8,
 }
 
-/// Validate the terms of a new offer before any account is funded.
+/// Validate the terms of a new offer before the deposit transfer.
 pub fn validate_offer(deposit: u64, receive: u64, mint_a: &Pubkey, mint_b: &Pubkey) -> Result<()> {
     require!(deposit > 0 && receive > 0, EscrowError::InvalidAmount);
     require_keys_neq!(*mint_a, *mint_b, EscrowError::SameMint);
