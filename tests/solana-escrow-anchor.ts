@@ -17,6 +17,17 @@ const DECIMALS = 6;
 const DEPOSIT = 100_000_000; // 100 token A
 const RECEIVE = 50_000_000; // 50 token B
 
+// Every call below passes the full account set explicitly via
+// accountsPartial. With @anchor-lang/core 1.2.2 (the version the
+// lockfile resolves; see the version note in README.md), .accounts()
+// only accepts accounts the client cannot resolve itself -- PDAs,
+// ATAs, relation-pinned accounts, and well-known programs are
+// rejected at the type level -- while accountsPartial accepts the
+// explicit set. At runtime .accounts() delegates to
+// accountsPartial, so this changes nothing about the transactions
+// sent; it keeps the negative tests in control of exactly which
+// accounts are passed (e.g. a non-maker signing refund).
+
 describe("solana-escrow-anchor", () => {
   anchor.setProvider(anchor.AnchorProvider.env());
   const provider = anchor.getProvider() as anchor.AnchorProvider;
@@ -75,7 +86,7 @@ describe("solana-escrow-anchor", () => {
     const escrow = escrowPda(seed);
     await program.methods
       .make(new anchor.BN(seed), new anchor.BN(DEPOSIT), new anchor.BN(RECEIVE))
-      .accounts({
+      .accountsPartial({
         maker: maker.publicKey,
         mintA,
         mintB,
@@ -164,7 +175,7 @@ describe("solana-escrow-anchor", () => {
 
     await program.methods
       .take()
-      .accounts({
+      .accountsPartial({
         taker: taker.publicKey,
         maker: maker.publicKey,
         mintA,
@@ -204,7 +215,7 @@ describe("solana-escrow-anchor", () => {
 
     await program.methods
       .refund()
-      .accounts({
+      .accountsPartial({
         maker: maker.publicKey,
         mintA,
         makerAtaA,
@@ -235,7 +246,7 @@ describe("solana-escrow-anchor", () => {
           new anchor.BN(deposit),
           new anchor.BN(receive)
         )
-        .accounts({
+        .accountsPartial({
           maker: maker.publicKey,
           mintA,
           mintB,
@@ -267,7 +278,7 @@ describe("solana-escrow-anchor", () => {
     try {
       await program.methods
         .refund()
-        .accounts({
+        .accountsPartial({
           maker: taker.publicKey,
           mintA,
           makerAtaA: getAssociatedTokenAddressSync(mintA, taker.publicKey),
@@ -288,7 +299,7 @@ describe("solana-escrow-anchor", () => {
     // Clean up the still-open offer.
     await program.methods
       .refund()
-      .accounts({
+      .accountsPartial({
         maker: maker.publicKey,
         mintA,
         makerAtaA,
@@ -318,7 +329,7 @@ describe("solana-escrow-anchor", () => {
     try {
       await program.methods
         .take()
-        .accounts({
+        .accountsPartial({
           taker: maker.publicKey,
           maker: maker.publicKey,
           mintA,
@@ -344,7 +355,7 @@ describe("solana-escrow-anchor", () => {
     // Clean up the still-open offer.
     await program.methods
       .refund()
-      .accounts({
+      .accountsPartial({
         maker: maker.publicKey,
         mintA,
         makerAtaA,
