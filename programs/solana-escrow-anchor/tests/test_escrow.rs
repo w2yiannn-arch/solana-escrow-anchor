@@ -1,8 +1,10 @@
 //! LiteSVM integration tests: run the compiled program against the real
 //! SPL Token and Associated Token programs in an in-process SVM.
 //!
-//! Requires the program binary, so build first:
-//! `anchor build && cargo test`
+//! Requires the program binary, so build first (see "Build and test" in
+//! the README — on a fresh clone a plain `anchor build` stops on the
+//! program-ID mismatch):
+//! `anchor build --ignore-keys && cargo test`
 
 use anchor_lang::{
     prelude::Pubkey, solana_program::instruction::Instruction, InstructionData, ToAccountMetas,
