@@ -28,7 +28,8 @@ the terms recorded when the offer was created.
 - **Checked transfers** — all token movements use `transfer_checked`, so
   the token program itself verifies mint and decimals. Before issuing
   its transfer CPIs, each handler validates what applies to it: `make`
-  rejects a zero deposit or zero receive amount and checks (with
+  rejects a zero deposit, a zero receive amount, and an offer whose
+  two mints are the same (`SameMint`), and checks (with
   checked arithmetic) that the maker's balance covers the deposit;
   `take` checks the same way that the taker's balance covers the
   recorded `receive` amount and requires a non-empty vault; `refund`
@@ -243,32 +244,27 @@ it needs a host where `io_uring` is available).
   wins and the other fails because the escrow and vault are already
   closed. Makers should refund promptly if the market moves against a
   stale offer.
-- **A seed can be griefed before `make`.** The cheapest vector targets
-  the escrow PDA itself: its address is derivable from `(maker, seed)`,
-  and anyone can send lamports to it — even a single lamport — before
-  `make` runs. `make` initializes the escrow account with `init`;
-  Anchor's codegen handles a pre-funded account by topping up only the
-  rent shortfall via `create_account_allow_prefund` (SIMD-0312). On
-  runtimes where SIMD-0312 is not yet active, that instruction fails
-  downstream, so `make` fails for that `(maker, seed)` pair, for every
-  mint, not just one — and with an unhelpful `InvalidInstructionData`
-  error that does not name the cause; the seed stays burned until the
-  feature activates. Once SIMD-0312 is active on the cluster, the
-  pre-funded escrow initializes normally and the donation simply
-  offsets the maker's rent, so the seed is not permanently burned. The
-  same applies in the seed-reuse window after an offer closes (see
-  below): a lamport transfer to the just-closed escrow PDA blocks any
-  future offer on that seed until SIMD-0312 activates. A second
-  vector targets the vault: the vault is the escrow PDA's ATA, and
-  anyone can pre-create that ATA (paying its rent themselves). `make`
-  initializes the vault with `init`, so a pre-created vault makes
-  `make` fail for that `(maker, seed, mint_a)` combination — the seed
-  is burned for that mint. In either failing case nothing can be
-  stolen and no maker funds are at risk; the maker simply picks a
-  different seed.
-  (Tokens sent to a pre-created vault would be stranded there, since
-  only this program could move them and `make` can no longer create
-  the offer.)
+- **A seed can be griefed before `make`.** The live vector targets the
+  vault: the vault is the escrow PDA's ATA, and anyone can pre-create
+  that ATA (paying its rent themselves). `make` initializes the vault
+  with `init`, so a pre-created vault makes `make` fail for that
+  `(maker, seed, mint_a)` combination — the seed is burned for that
+  mint. (Tokens sent to a pre-created vault would be stranded there,
+  since only this program could move them and `make` can no longer
+  create the offer.) A second, now-historical vector targeted the
+  escrow PDA itself: its address is derivable from `(maker, seed)`,
+  and anyone could send lamports to it — even a single lamport —
+  before `make` ran. Anchor's codegen handles a pre-funded `init`
+  account by topping up only the rent shortfall via
+  `create_account_allow_prefund` (SIMD-0312), but on runtimes where
+  that feature was not yet active the instruction failed downstream,
+  so `make` failed for that `(maker, seed)` pair, for every mint,
+  with an unhelpful `InvalidInstructionData` error. SIMD-0312 has
+  been active on mainnet, testnet, and devnet since 29 May 2026, so
+  on real clusters a lamport donation to the escrow PDA no longer
+  blocks `make` — it simply offsets the maker's rent. In either
+  failing case nothing can be stolen and no maker funds are at risk;
+  the maker simply picks a different seed.
 - **Freeze authorities can lock an offer.** If `mint_a` or `mint_b` has a
   freeze authority, freezing the vault or any involved token account
   blocks the corresponding transfers: a frozen vault blocks both `take`
